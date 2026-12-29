@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fitness tracker</title>
+<meta name="claude:search" content="A fitness tracker for logging steps, workouts, active minutes and calories burned by hand. A dashboard shows today’s totals, a seven-day bar chart and recent entries. A simple activity log or workout diary.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef4f2;--card:#fff;--ink:#102f2a;--mute:#566f6a;--line:#cfdedb;--go:#08735c;--on:#fff;--goal:#d9366f;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d1d1a;--card:#152b27;--ink:#e7f3f0;--mute:#9bb5af;--line:#2b4741;--go:#4fd1ae;--on:#06241c;--goal:#ff7aa8;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0d1d1a;--card:#152b27;--ink:#e7f3f0;--mute:#9bb5af;--line:#2b4741;--go:#4fd1ae;--on:#06241c;--goal:#ff7aa8;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Barlow,system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:20px 16px}
+h1,h2{font-family:'Barlow Condensed',sans-serif;margin:0 0 10px}h1{font-size:2rem}h2{font-size:1.4rem}
+section{background:var(--card);border-radius:12px;padding:16px;margin-bottom:14px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stats b{display:block;font:700 2rem 'Barlow Condensed',sans-serif}.stats span,small{color:var(--mute);font-size:.9rem}
+.track{height:10px;background:var(--line);border-radius:9px;margin:12px 0 6px;overflow:hidden}.track i{display:block;height:100%;background:var(--go)}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:0;width:100%}
+button{cursor:pointer;font-weight:600}:focus-visible{outline:3px solid var(--goal);outline-offset:1px}
+.primary,[aria-pressed=true]{background:var(--go);color:var(--on);border-color:var(--go)}
+form{display:grid;grid-template-columns:1fr 1fr;gap:10px}label{font-size:.9rem;color:var(--mute);display:grid;gap:3px}.wide{grid-column:1/-1}
+.tabs{display:flex;gap:6px}
+svg{width:100%;display:block;margin-top:10px}svg text{fill:var(--mute);font-size:11px}
+li{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:9px 0}li div{flex:1;overflow-wrap:anywhere}li button{width:auto}
+ul{list-style:none;margin:0;padding:0}
+[hidden]{display:none!important}
+</style>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script></head><body><main>
+<h1>Fitness tracker</h1>
+<section id="auth" hidden><h2>Your account</h2><form id="login">
+<label class="wide">Email<input name="email" type="email" required autocomplete="email"></label>
+<label class="wide">Password<input name="password" type="password" minlength="6" required autocomplete="current-password"></label>
+<button class="primary" value="in">Sign in</button><button value="up">Create account</button>
+<button type="button" class="wide" id="reset">Forgot password?</button>
+<small class="wide" id="authmsg" role="status"></small></form><button id="out" hidden>Sign out</button></section>
+<section><h2>Today</h2><div class="stats" id="today"></div><div class="track"><i id="bar"></i></div>
+<label>Daily step goal<input id="goal" type="number" min="1000" step="500"></label></section>
+<section><h2>Last 7 days</h2><div class="tabs" id="tabs"></div><svg id="chart" viewBox="0 0 350 170" role="img"></svg><small id="sum"></small></section>
+<section><h2>Log activity</h2><form id="form">
+<label>Date<input name="date" type="date" required></label>
+<label>Activity<select name="type"><option>Walk</option><option>Run</option><option>Cycling</option><option>Strength</option><option>Yoga</option><option>Swim</option><option>Steps only</option><option>Other</option></select></label>
+<label>Steps<input name="steps" type="number" min="0" max="200000" inputmode="numeric"></label>
+<label>Workout minutes<input name="minutes" type="number" min="0" max="1440" inputmode="numeric"></label>
+<label class="wide">Calories burned<input name="calories" type="number" min="0" max="20000" inputmode="numeric"></label>
+<button class="primary wide" id="save" disabled>Save activity</button><small class="wide" id="msg" role="status">Loading your entries…</small>
+</form></section>
+<section><h2>History</h2><ul id="list"></ul></section>
+</main><script>
+const $=id=>document.getElementById(id),f=$('form');
+const day=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const M={steps:'Steps',minutes:'Minutes',calories:'Calories'};
+let items=[],metric='steps',col=null,userDoc=null,goal=8000;
+try{goal=+localStorage.getItem('goal')||8000}catch(e){}
+const total=(d,k)=>items.filter(x=>x.date===d).reduce((s,x)=>s+(+x[k]||0),0);
+function el(t,s){const e=document.createElement(t);if(s!=null)e.textContent=s;return e}
+function render(){
+ const now=day(new Date());
+ $('today').replaceChildren(...Object.keys(M).map(k=>{const d=el('div');d.append(el('b',total(now,k).toLocaleString()),el('span',M[k]));return d}));
+ $('bar').style.width=Math.min(100,total(now,'steps')/goal*100)+'%';
+ const days=[...Array(7)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return d});
+ const v=days.map(d=>total(day(d),metric)),max=Math.max(...v,metric==='steps'?goal:1);
+ let s=v.map((n,i)=>{const h=n/max*125,x=i*50+9;return `<rect x="${x}" y="${145-h}" width="32" height="${h}" rx="4" fill="var(--go)"/><text x="${x+16}" y="162" text-anchor="middle">${days[i].toLocaleDateString('en',{weekday:'short'})}</text><text x="${x+16}" y="${140-h}" text-anchor="middle">${n||''}</text>`}).join('');
+ if(metric==='steps'){const y=145-goal/max*125;s+=`<line x1="0" x2="350" y1="${y}" y2="${y}" stroke="var(--goal)" stroke-dasharray="5 4"/>`}
+ $('chart').innerHTML=s;$('chart').setAttribute('aria-label',M[metric]+' per day: '+v.join(', '));
+ const sum=v.reduce((a,b)=>a+b,0);
+ $('sum').textContent=`${sum.toLocaleString()} ${M[metric].toLowerCase()} in total`+(metric==='steps'?`. Goal reached on ${v.filter(n=>n>=goal).length} of 7 days.`:'.');
+ $('tabs').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===metric));
+ const rows=[...items].sort((a,b)=>b.date.localeCompare(a.date)||b.at-a.at).slice(0,30).map(x=>{
+  const li=el('li'),d=el('div'),del=el('button','Delete');
+  d.append(el('div',`${x.type}, ${x.date}`),el('small',Object.keys(M).filter(k=>x[k]).map(k=>`${x[k]} ${M[k].toLowerCase()}`).join(', ')));
+  del.onclick=async()=>{if(del.textContent==='Delete'){del.textContent='Confirm delete';return}
+   try{if(col)await col.doc(x.id).delete();items=items.filter(y=>y.id!==x.id);if(!col)store();render()}catch(e){$('msg').textContent='Could not delete. Try again.'}};
+  li.append(d,del);return li});
+ $('list').replaceChildren(...(rows.length?rows:[el('li','No entries yet. Log your first activity above.')]));
+}
+function store(){try{localStorage.setItem('entries',JSON.stringify(items));return true}catch(e){return false}}
+for(const k in M){const b=el('button',M[k]);b.dataset.k=k;b.onclick=()=>{metric=k;render()};$('tabs').append(b)}
+$('goal').value=goal;$('goal').onchange=e=>{goal=Math.max(1000,+e.target.value||8000);e.target.value=goal;if(userDoc)userDoc.set({goal},{merge:true}).catch(()=>$('msg').textContent='Could not save your goal. Try again.');else try{localStorage.setItem('goal',goal)}catch(x){}render()};
+f.date.value=f.date.max=day(new Date());
+f.onsubmit=async e=>{e.preventDefault();
+ const x=Object.fromEntries(new FormData(f));['steps','minutes','calories'].forEach(k=>x[k]=+x[k]||0);
+ if(!x.steps&&!x.minutes&&!x.calories){$('msg').textContent='Enter steps, minutes or calories first.';return}
+ x.at=Date.now();x.id='e'+x.at;$('save').disabled=true;
+ try{if(col)await col.doc(x.id).set(x);items=items.filter(y=>y.id!==x.id).concat(x);const ok=col||store();$('msg').textContent=ok?'Activity saved.':'Added, but this browser can’t keep it after you close the page.';f.steps.value=f.minutes.value=f.calories.value='';render()}
+ catch(err){$('msg').textContent='Could not save. Try again.'}
+ $('save').disabled=false};
+function ready(t){$('save').disabled=false;$('msg').textContent=t}
+function local(){try{items=JSON.parse(localStorage.getItem('entries'))||[]}catch(e){}ready('Entries are saved in this browser only.');render()}
+render();
+// Paste your web app config from the Firebase console
+const config={apiKey:"YOUR_API_KEY",authDomain:"YOUR_PROJECT.firebaseapp.com",projectId:"YOUR_PROJECT_ID",appId:"YOUR_APP_ID"};
+if(config.apiKey==="YOUR_API_KEY"||!window.firebase)local();
+else{
+ firebase.initializeApp(config);
+ const auth=firebase.auth(),db=firebase.firestore(),login=$('login');
+ let stop=null,stopGoal=null;
+ $('auth').hidden=false;
+ login.onsubmit=async e=>{e.preventDefault();
+  const {email,password}=Object.fromEntries(new FormData(login));
+  try{await (e.submitter&&e.submitter.value==='up'?auth.createUserWithEmailAndPassword(email,password):auth.signInWithEmailAndPassword(email,password));login.reset();$('authmsg').textContent=''}
+  catch(err){$('authmsg').textContent=err.message}};
+ $('reset').onclick=async()=>{const email=login.email.value.trim();
+  if(!email){$('authmsg').textContent='Enter your email first.';return}
+  try{await auth.sendPasswordResetEmail(email);$('authmsg').textContent='If that account exists, a reset link is on its way.'}
+  catch(err){$('authmsg').textContent=err.message}};
+ $('out').onclick=()=>auth.signOut();
+ auth.onAuthStateChanged(u=>{
+  if(stop)stop();if(stopGoal)stopGoal();stop=stopGoal=null;items=[];col=userDoc=null;goal=8000;$('goal').value=goal;
+  login.hidden=!!u;$('out').hidden=!u;$('save').disabled=true;
+  $('msg').textContent=u?'Loading your entries…':'Sign in to log activity.';
+  render();
+  if(!u)return;
+  userDoc=db.doc('users/'+u.uid);
+  stopGoal=userDoc.onSnapshot(d=>{goal=d.get('goal')||8000;$('goal').value=goal;render()},err=>$('msg').textContent=err.message);
+  col=userDoc.collection('entries');
+  stop=col.onSnapshot(q=>{items=q.docs.map(d=>d.data());if($('save').disabled)ready('');render()},err=>$('msg').textContent=err.message);
+ });
+}
+</script></body></html>
